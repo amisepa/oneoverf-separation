@@ -107,6 +107,7 @@ The accompanying paper is in preparation; a preprint will be linked here.
       spatial_neff.py            effective number of channels for map
                                  correlations
       sim_*.py                   calibration curves and null simulations
+      sim_crossover_check.py     does the check find a known crossover λ*?
       identifiability_power.py   data needed to identify λ from one spectrum
       joint_fit.py               joint aperiodic + peak fit
       lambda_curve.py            effect as a function of λ, crossover λ*
@@ -186,6 +187,9 @@ specparam, matplotlib and h5py:
     python code/identifiability_power.py
     python code/sim_lambda_gmm.py --out results/sim_lambda_gmm_common.csv
     python code/sim_lambda_thirds.py
+    python code/sim_crossover_check.py --check
+    python code/sim_crossover_check.py inference
+    python code/sim_crossover_check.py pipeline
     # 5. other datasets (raw files are deleted after reduction; set
     #    DORTMUND_OUT, LEMON_OUT, VITALDB_OUT, VITALDB_META, EEG_DATA)
     python code/dortmund_extract_psd.py --workers 6
