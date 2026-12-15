@@ -627,11 +627,11 @@ def fig_claims(outdir):
         for x, p in ((1.03, r.p_cross_in_01), (1.13, r.p_cross_in_02)):
             ax.text(x, y, f"{p:.2f}", transform=tr, fontsize=5.5, color=INK, ha="left",
                     va="center", clip_on=False)
-    # a claim is placed by the probability that its crossover lies in [0, 1]
-    place = lambda p: "inside" if p >= 0.95 else ("outside" if p <= 0.05 else "undetermined")
+    # a claim is placed by the 90% intervals of its effect at lambda = 0 and 1
+    # (lambda_curve.placement); the two probabilities at the right only describe it
     col = {"inside": C1, "undetermined": INK, "outside": GREY}
     for y, r in enumerate(S.itertuples()):
-        cls = place(r.p_cross_in_01)
+        cls = r.placement
         c = col[cls]
         # an end is marked unless the point itself sits there as a triangle
         interval(ax, r.hdi_lo, r.hdi_hi, y, lo_x, hi_x, c, lw=1,
@@ -650,10 +650,10 @@ def fig_claims(outdir):
     ax.set_xlim(lo_x - 0.1, hi_x + 0.1)
     ax.set_ylim(len(S) - 0.4, -0.6)
     ax.set_xlabel("Crossover λ* (assumed λ at which the effect changes sign)")
-    ax.legend(handles=[Line2D([], [], color=C1, marker="o", ls="-", ms=4, label="P(0 ≤ λ* ≤ 1) ≥ 0.95"),
-                       Line2D([], [], color=INK, marker="o", ls="-", ms=4, label="0.05 to 0.95"),
+    ax.legend(handles=[Line2D([], [], color=C1, marker="o", ls="-", ms=4, label="inside [0, 1]"),
+                       Line2D([], [], color=INK, marker="o", ls="-", ms=4, label="undetermined"),
                        Line2D([], [], color=GREY, marker="o", mfc="white", ls="-", ms=4,
-                              label="≤ 0.05"),
+                              label="outside [0, 1]"),
                        Line2D([], [], color=GREY, marker=">", ls="", ms=3.5, mec="none",
                               label="continues past the axis")],
               loc="upper center", bbox_to_anchor=(0.3, -0.09), ncol=4, fontsize=6,
@@ -675,21 +675,23 @@ def fig_estimates(outdir):
     I = pd.read_csv(os.path.join(RES, "identification_summary.csv"))
     C3, CICA = "#7b4fa3", "#1b8a7a"
     lo_x, hi_x, dy = -0.9, 2.2, 0.27
-    fig, ax = plt.subplots(figsize=(W2 * 0.62, 6.4))
+    fig, ax = plt.subplots(figsize=(W2 * 0.62, 6.9))
     ax.axvline(0, color=C0, lw=0.8, ls="--")
     ax.axvline(1, color=C1, lw=0.8, ls="--")
     order = ["between conditions: eyes closed vs open",
              "within session: segment fluctuations, eyes closed",
              "within session: segment fluctuations, eyes open",
              "within session: epoch fluctuations, intracranial",
+             "within session: segment fluctuations, anaesthesia",
              "between sessions: test-retest",
              "between doses: propofol baseline vs moderate"]
     headers = {order[0]: "HBN, eyes closed vs open (2,396 children)",
                order[1]: "Dortmund, eyes closed (within session)",
                order[2]: "Dortmund, eyes open (within session)",
                order[3]: "Intracranial rest (within session)",
-               order[4]: "Test-retest (between sessions)",
-               order[5]: "Propofol, baseline vs moderate (20 volunteers)"}
+               order[4]: "Propofol–remifentanil (within episodes, 13 patients)",
+               order[5]: "Test-retest (between sessions)",
+               order[6]: "Propofol, baseline vs moderate (20 volunteers)"}
 
     def status(r):
         """What simulation says about this estimate (Supplementary Note 9)."""
@@ -697,6 +699,8 @@ def fig_estimates(outdir):
             return "not identified"           # thirds: several roots, intervals -1 to 2
         if "eyes closed" in r.design:
             return "reads too high"           # calibration: +0.15 to +0.57 at this peak height
+        if r.design.endswith("anaesthesia"):
+            return "too imprecise"            # simulated data sets spread over more than 2
         if r.design.startswith("within session"):
             return "recovered in simulation"  # Dortmund eyes open, intracranial
         if r.hi - r.lo > 2:
@@ -722,7 +726,7 @@ def fig_estimates(outdir):
             ica = getattr(r, "cleaning", "none") == "ICA"
             if ica:
                 spec += ", ICA"
-            if np.isfinite(r.n_patients):
+            if np.isfinite(r.n_patients) and "channels" in spec:
                 # channels of this row come from this many patients
                 spec = spec.replace(" channels", f" channels, {int(r.n_patients)} patients")
             if g == order[0]:
@@ -735,6 +739,10 @@ def fig_estimates(outdir):
                         "D", color=C3, mfc="white", ms=2.6, mew=0.8, ls="")
             else:
                 col = CICA if ica else INK
+                if np.isfinite(r.sim_lo):
+                    # spread of simulated whole data sets at a true lambda of 1
+                    ax.plot([r.sim_lo, r.sim_hi], [y, y], color=GREY, lw=3.5, alpha=0.45,
+                            solid_capstyle="butt")
                 interval(ax, r.lo, r.hi, y, lo_x, hi_x, col, lw=1)
                 ax.plot(r.lam, y, "o", color=col, ms=3.5)
             ax.text(1.02, y, status(r), transform=tr, fontsize=5.5, color=CICA if ica else INK,
@@ -752,9 +760,12 @@ def fig_estimates(outdir):
                       markevery=[1], label="interval continues past the axis")]
     if (I.get("cleaning", pd.Series(dtype=str)) == "ICA").any():
         handles.insert(0, Line2D([], [], color=CICA, marker="o", ls="-", lw=1, ms=3.5,
-                                 label="after artefact cleaning (ICA)"))
+                                 label="after artifact cleaning (ICA)"))
         handles.insert(0, Line2D([], [], color=INK, marker="o", ls="-", lw=1, ms=3.5,
-                                 label="without artefact cleaning"))
+                                 label="without artifact cleaning"))
+    if np.isfinite(I.sim_lo).any():
+        handles.append(Line2D([], [], color=GREY, alpha=0.45, lw=3.5, solid_capstyle="butt",
+                              label="95% of simulated data sets at λ = 1"))
     if thirds:
         handles.insert(0, Line2D([], [], color=C3, marker="D", mfc="white", mew=0.8, ls="-", lw=1,
                                  ms=2.6, label="three interleaved thirds: interval and every root"))

@@ -5,11 +5,18 @@ vitaldb_lambda.py, chennu_analysis.py and brake_analysis.py and writes
 results/breadth_summary.csv: for each claim, the effect under lambda = 0 and
 lambda = 1 with 95% intervals, the crossover lambda* with its
 Bayesian-bootstrap HDI, the posterior share of crossovers inside [0, 1] and
-inside [0, 2], and three classifications.
+inside [0, 2] (descriptions, not used to place a claim), and three
+classifications.
 
-placement, the rule the paper uses: "inside" when the share of crossovers in
-[0, 1] is at least 0.95, "outside" when it is at most 0.05, "undetermined"
-otherwise. The other two are kept for reference only.
+placement, the rule the paper uses (lambda_curve.placement): from the 90% t
+intervals of the effect at lambda = 0 and lambda = 1 (columns lam0_lo90 to
+lam1_hi90; one-sample for paired claims, HC3 for regressions), "inside" when
+both exclude zero with opposite signs, "outside" when both exclude zero with
+the same sign, "undetermined" otherwise. Until December 2026 the rule was the
+share of crossovers in [0, 1], at least 0.95 or at most 0.05 (column
+placement_share): it called up to 17% of data sets without any effect
+"outside" (sim_crossover_check.py), and places these 13 claims the same way.
+The other two are kept for reference only.
 
 verdict, by significance at the two endpoints: "holds under both" (both
 intervals exclude zero, same sign), "reverses" (both exclude zero, opposite
@@ -21,9 +28,10 @@ HDI lies wholly outside [0, 1], so it does not), "overlaps" (the HDI straddles
 0 or 1) or "unbounded" (the interval of s_b includes 0 and the crossover has
 no interval).
 
-The share inside [0, 2] is not in the group-level tables. It is recomputed
-from the local per-participant files with the seed the analysis scripts use,
-and kept only where the recomputed crossover equals the tabulated one.
+The 90% intervals and the share inside [0, 2] are not in the group-level
+tables. They are recomputed from the local per-participant files with the
+seed the analysis scripts use, and kept only where the recomputed crossover
+equals the tabulated one; without those files placement is "not computed".
 For the paired claims (sedation, induction; 7-20 participants) the same
 files give two small-sample checks: p_cross_in_01_t, the share in [0, 1]
 when the two mean changes (of ln a and ln b) follow a bivariate t
@@ -49,7 +57,7 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 RES = os.path.join(HERE, "..", "results")
 sys.path.insert(0, HERE)
-from lambda_curve import effect_curve
+from lambda_curve import effect_curve, placement
 
 # background specification of each dataset in the primary and alternative tables
 SPECS = {False: dict(model="fixed", vitaldb_band="iaf", chennu_window="censor 6-16"),
@@ -68,6 +76,7 @@ CHENNU = (("drowsy", "anteriorization (frontal - posterior)",
            "alpha shifts frontally in drowsy participants"),
           ("all", "frontal alpha", "frontal alpha rises with propofol sedation"),
           ("all", "posterior alpha", "posterior alpha falls with propofol sedation"))
+ENDS90 = ("lam0_lo90", "lam0_hi90", "lam1_lo90", "lam1_hi90")
 BRAKE = (("delta", "delta does not rise before loss of responsiveness"),
          ("alpha", "alpha rises before loss of responsiveness"),
          ("beta", "beta rises before loss of responsiveness"))
@@ -81,6 +90,7 @@ def row(domain, claim, source, dataset, n, r, unit):
     return dict(domain=domain, claim=claim, source=source, dataset=dataset, n=int(n),
                 lam0=r["lam0"], lam0_lo=r["lam0_lo"], lam0_hi=r["lam0_hi"],
                 lam1=r["lam1"], lam1_lo=r["lam1_lo"], lam1_hi=r["lam1_hi"],
+                **{k: r.get(k, np.nan) for k in ENDS90},
                 s_b_lo=r.get("s_b_lo", np.nan), s_b_hi=r.get("s_b_hi", np.nan),
                 lam_star_bounded=bounded, lam_star=r["lam_star"],
                 hdi_lo=r["hdi_lo"] if bounded else np.nan,
@@ -95,6 +105,11 @@ def p_in(r, lo, hi):
     return float(np.mean((d >= lo) & (d <= hi)))
 
 
+def ends90(r):
+    """The 90% intervals at lambda = 0 and 1 of an effect_curve result, as columns."""
+    return dict(zip(ENDS90, (*r["lam0_ci90"], *r["lam1_ci90"])))
+
+
 def paired_checks(la, lb, ndraw=100_000, seed=0):
     """Small-sample checks of a paired crossover (mean d ln a / mean d ln b).
 
@@ -104,6 +119,8 @@ def paired_checks(la, lb, ndraw=100_000, seed=0):
     ok = np.isfinite(la) & np.isfinite(lb)
     Y = np.column_stack([la[ok], lb[ok]])                 # (n, 2)
     n = len(Y)
+    if n < 3:                                             # no usable spread
+        return dict(p_cross_in_01_t=np.nan, lam_star_loo_lo=np.nan, lam_star_loo_hi=np.nan)
     rng = np.random.default_rng(seed)
     z = rng.multivariate_normal(np.zeros(2), np.cov(Y.T) / n, ndraw)
     d = Y.mean(0) + z / np.sqrt(rng.chisquare(n - 1, ndraw) / (n - 1))[:, None]
@@ -151,7 +168,8 @@ def hbn_p01(model="fixed"):
                          rng=np.random.default_rng(0))
         out[cond] = dict(p_cross_in_01=r["p_cross_in_01"], p_cross_in_02=p_in(r, 0, 2),
                          s_b_lo=r["s_b_ci"][0], s_b_hi=r["s_b_ci"][1],
-                         lam_star_bounded=r["lam_star_bounded"])
+                         lam_star_bounded=r["lam_star_bounded"], lam_star_local=r["lam_star"],
+                         **ends90(r))
     return out
 
 
@@ -230,8 +248,9 @@ def local_curves(spec):
 
 def classify(O):
     """Add the three classifications to a table of claims."""
-    O["placement"] = np.where(O.p_cross_in_01 >= 0.95, "inside",
-                              np.where(O.p_cross_in_01 <= 0.05, "outside", "undetermined"))
+    O["placement"] = [placement(e[:2], e[2:]) for e in O[list(ENDS90)].to_numpy(float)]
+    O["placement_share"] = np.where(O.p_cross_in_01 >= 0.95, "inside",
+                                    np.where(O.p_cross_in_01 <= 0.05, "outside", "undetermined"))
     sig0 = np.sign(O.lam0_lo) == np.sign(O.lam0_hi)
     sig1 = np.sign(O.lam1_lo) == np.sign(O.lam1_hi)
     same = np.sign(O.lam0) == np.sign(O.lam1)
@@ -260,6 +279,8 @@ def build(alt=False):
         c = C[(C["sample"] == "qc") & (C.model == spec["model"]) & (C.cond == cond)].iloc[0]
         r0, r1 = g[g.lam == 0].iloc[0], g[g.lam == 1].iloc[0]
         extra = p01s.get(cond, dict(p_cross_in_01=np.nan))
+        if extra and not np.isclose(extra.pop("lam_star_local", c.lam_star), c.lam_star, rtol=1e-9):
+            raise SystemExit(f"HBN {cond}: the local files give another crossover than the table")
         out.append(row("development", f"alpha changes with age, {label}", "Tröndle et al. 2022",
                        "HBN, 5-22 y", r0.n,
                        dict(lam0=r0.est, lam0_lo=r0.lo, lam0_hi=r0.hi, lam1=r1.est, lam1_lo=r1.lo,
@@ -303,6 +324,8 @@ def build(alt=False):
     for claim, r in local_curves(spec).items():
         m = (O.claim == claim) & np.isclose(O.lam_star, r["lam_star"], rtol=1e-9, atol=0)
         O.loc[m, "p_cross_in_02"] = p_in(r, 0, 2)
+        for k, v in ends90(r).items():
+            O.loc[m, k] = v
         for k in ("p_cross_in_01_t", "lam_star_loo_lo", "lam_star_loo_hi"):
             if k in r:
                 O.loc[m, k] = r[k]
@@ -318,11 +341,11 @@ def main():
         O = build(alt)
         O.to_csv(os.path.join(RES, name), index=False)
         print(f"\n{name}")
-        print(O[["claim", "dataset", "n", "lam0", "lam1", "lam_star", "hdi_lo", "hdi_hi",
+        print(O[["claim", "dataset", "n", *ENDS90, "lam_star", "hdi_lo", "hdi_hi",
                  "p_cross_in_01", "p_cross_in_02", "p_cross_in_01_t", "lam_star_loo_lo",
                  "lam_star_loo_hi", "placement"]]
               .round(3).to_string(index=False))
-        for col in ("placement", "verdict", "verdict_crossover"):
+        for col in ("placement", "placement_share", "verdict", "verdict_crossover"):
             print(f"  {col}: " + ", ".join(f"{k} {v}" for k, v in O[col].value_counts().items()))
 
 

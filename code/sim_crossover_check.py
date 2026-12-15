@@ -1,10 +1,11 @@
 """Does the crossover check give the right answer when the truth is known?
 
 The check estimates the crossover lambda* = s_a / s_b (s_a, s_b: the effect on
-ln a and on ln b) and places it with P, the Bayesian-bootstrap share of
-crossovers in [0, 1]: "inside" if P >= 0.95, "outside" if P <= 0.05,
-"undetermined" otherwise (breadth_summary.py). Here data are simulated with a
-known lambda*, and the same rule is applied. Two parts:
+ln a and on ln b) and places it from the 90% t intervals of the effect at
+lambda = 0 and at lambda = 1: "inside" if both exclude 0 with opposite signs,
+"outside" if both exclude 0 with the same sign, "undetermined" otherwise
+(lambda_curve.placement). Here data are simulated with a known lambda*, and the
+same rule is applied. Two parts:
 
 inference   ln a and ln b per participant are drawn directly, with the effect
             on ln b, the residual spread and the sample size of each of the 13
@@ -33,8 +34,9 @@ pipeline    signals are synthesised in the time domain, and the background fit
             6-25 Hz censored, which leaves the harmonic out.
 
 Per cell: share of data sets placed inside / outside / undetermined, the same
-for a placement from a bivariate t distribution of the two effects instead of
-the bootstrap (as breadth_summary.paired_checks), the coverage of the 95%
+for the rule used before (_share: Bayesian-bootstrap share of crossovers in
+[0, 1] at least 0.95 or at most 0.05) and for that share under a bivariate t
+distribution of the two effects (_t, as breadth_summary.paired_checks), the coverage of the 95%
 highest-density interval of lambda*, over all data sets and over those where
 the paper reports one (interval of s_b excludes 0), and the median estimate.
 For the pipeline also lam_star_pooled = mean s_a / mean s_b over repetitions
@@ -56,6 +58,7 @@ import zlib
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 import numpy as np
 import pandas as pd
+from scipy import stats
 from joblib import Parallel, delayed, parallel_config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -141,12 +144,23 @@ def place(Y, x, rng, nboot=NBOOT):
     else:
         R = Y - Y.mean(1, keepdims=True) - x[..., None] * s[:, None]
         df, lev = n - 2, 1 / (x ** 2).sum(1)[:, None, None]
+    # t statistics of the effect at lambda = 0 and 1 (HC3 for regressions), as end_intervals
+    E = np.stack([R[..., 0], R[..., 0] - R[..., 1]], 2)                         # residuals
+    if paired:
+        se = np.sqrt((E ** 2).sum(1) / df / n)
+    else:
+        E = E / (1 - 1 / n - x ** 2 * lev[:, 0])[..., None]
+        se = np.sqrt(((x[..., None] * E) ** 2).sum(1)) * lev[:, 0]
+    c90 = stats.t.ppf(0.95, df)
+    end = np.stack([s[:, 0], s[:, 0] - s[:, 1]], 1) / se
+    sure = (np.abs(end) > c90).all(1)
+    same = end[:, 0] * end[:, 1] > 0
     L = np.linalg.cholesky(R.transpose(0, 2, 1) @ R / df * lev)
     z = rng.standard_normal((nboot, 2)) / np.sqrt(rng.chisquare(df, nboot) / df)[:, None]
     t = s[:, None] + z @ L.transpose(0, 2, 1)
     lt = t[..., 0] / t[..., 1]
     return dict(s_a=s[:, 0], s_b=s[:, 1], lam=s[:, 0] / s[:, 1], hdi_lo=h_lo, hdi_hi=h_hi,
-                bounded=np.sign(lo) == np.sign(hi),
+                bounded=np.sign(lo) == np.sign(hi), inside=sure & ~same, outside=sure & same,
                 p=np.mean((ls >= 0) & (ls <= 1), axis=1),
                 p_t=np.mean((lt >= 0) & (lt <= 1), axis=1))
 
@@ -154,10 +168,11 @@ def place(Y, x, rng, nboot=NBOOT):
 def summarise(r, lam_star):
     """Rates over data sets. lam_star None: no effect, so no true crossover."""
     out = {}
-    for k, p in (("", r["p"]), ("_t", r["p_t"])):
-        out["inside" + k] = np.mean(p >= 0.95)
-        out["outside" + k] = np.mean(p <= 0.05)
-        out["undetermined" + k] = np.mean((p > 0.05) & (p < 0.95))
+    for k, i, o in (("", r["inside"], r["outside"]),
+                    ("_share", r["p"] >= 0.95, r["p"] <= 0.05),
+                    ("_t", r["p_t"] >= 0.95, r["p_t"] <= 0.05)):
+        out["inside" + k], out["outside" + k] = np.mean(i), np.mean(o)
+        out["undetermined" + k] = 1 - out["inside" + k] - out["outside" + k]
     b = r["bounded"]
     out.update(bounded=b.mean(), lam_median=np.median(r["lam"]))
     if lam_star is not None:
@@ -168,7 +183,7 @@ def summarise(r, lam_star):
         out["truth"] = truth
         if truth != "edge":
             other = "outside" if truth == "inside" else "inside"
-            for k in ("", "_t"):
+            for k in ("", "_share", "_t"):
                 out["correct" + k], out["wrong" + k] = out[truth + k], out[other + k]
     else:
         out["truth"] = "no effect"
@@ -436,16 +451,19 @@ def check():
     for nn, paired in ((14, True), (200, False)):
         Y, x = draw_inference(8, nn, paired, 0.5, 0.6, 1.2, 0.8, 0.5, "gaussian", rng)
         g = place(Y, x, rng, nboot=20000)
-        dl, dp, dh = [], [], []
+        dl, dp, dh, same = [], [], [], []
         for i in range(8):
             e = effect_curve(Y[i, :, 0], Y[i, :, 1], None if paired else x[i], nboot=20000,
                              rng=np.random.default_rng(i))
+            cls = "inside" if g["inside"][i] else "outside" if g["outside"][i] else "undetermined"
+            same.append(cls == e["placement"])
             dl.append(abs(e["lam_star"] - g["lam"][i]))
             dp.append(abs(e["p_cross_in_01"] - g["p"][i]))
             dh.append(max(abs(e["hdi"][0] - g["hdi_lo"][i]), abs(e["hdi"][1] - g["hdi_hi"][i]))
                       / (e["hdi"][1] - e["hdi"][0]))
         print(f"placement, n = {nn}, {'paired' if paired else 'regression'}: max difference from "
-              f"effect_curve: lambda* {max(dl):.1e}, P {max(dp):.3f}, HDI {max(dh):.3f} of its width")
+              f"effect_curve: lambda* {max(dl):.1e}, P {max(dp):.3f}, HDI {max(dh):.3f} of its width; "
+              f"same placement in {sum(same)} of 8")
 
 
 def main():

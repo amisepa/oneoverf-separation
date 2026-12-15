@@ -108,6 +108,7 @@ The accompanying paper is in preparation; a preprint will be linked here.
                                  correlations
       sim_*.py                   calibration curves and null simulations
       sim_crossover_check.py     does the check find a known crossover λ*?
+      harmonic_censor.py         the age claims with 6–25 Hz left out of the fit
       identifiability_power.py   data needed to identify λ from one spectrum
       joint_fit.py               joint aperiodic + peak fit
       lambda_curve.py            effect as a function of λ, crossover λ*
@@ -202,6 +203,7 @@ specparam, matplotlib and h5py:
     python code/brake_analysis.py
     python code/ds003690_epochs.py && python code/ds003690_lambda.py
     python code/dortmund_levels.py --cond ec_pre,eo_pre,ec_post,eo_post --no-cov
+    python code/harmonic_censor.py --eeg DIR
     python code/breadth_summary.py && python code/identification_summary.py
     # 6. figures
     python code/figures/make_figures.py figures

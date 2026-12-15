@@ -317,7 +317,7 @@ def summary(r):
                 lam1_lo=c[-1][1], lam1_hi=c[-1][2], s_b_lo=r["s_b_ci"][0], s_b_hi=r["s_b_ci"][1],
                 lam_star_bounded=ok, lam_star=r["lam_star"],
                 hdi_lo=r["hdi"][0] if ok else np.nan, hdi_hi=r["hdi"][1] if ok else np.nan,
-                p_cross_in_01=r["p_cross_in_01"])
+                p_cross_in_01=r["p_cross_in_01"], **BS.ends90(r))
 
 
 # ------------------------------------------------------------ plateau shares

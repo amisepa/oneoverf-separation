@@ -46,6 +46,9 @@ def test_lambda_curve_matches_effect_curve(research):
         assert tuple(r0["ci"]) == r1.ci and tuple(r0["hdi"]) == r1.hdi
         assert r0["p_cross_in_01"] == r1.p_cross_in_01
         assert np.array_equal(r0["curve"], r1.curve)
+        np.testing.assert_allclose([r0["lam0_ci90"], r0["lam1_ci90"]],
+                                   [r1.lam0_ci90, r1.lam1_ci90], rtol=1e-12)
+        assert r0["placement"] == L.placement(r1)
         assert tuple(r0["curve"][0]) == r1.lam0 and tuple(r0["curve"][-1]) == r1.lam1
 
 
@@ -175,6 +178,7 @@ def test_breadth_summary_rows():
         want, got = S.loc[claim], r.to_dict()
         assert got["n"] == want["n"], claim
         assert got["verdict"] == want["verdict"], claim
+        assert got["placement"] == want["placement"], claim
         # breadth_summary leaves the HDI blank when the crossover is unbounded
         assert bool(r.lam_star_bounded) == bool(want["lam_star_bounded"]), claim
         cols = COLS if want["lam_star_bounded"] else tuple(c for c in COLS

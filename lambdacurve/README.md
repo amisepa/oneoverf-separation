@@ -22,7 +22,10 @@ where `s_a` and `s_b` are the same effect computed on `ln a` and on `ln b`.
 The **λ-curve** is `s(λ)` with its bootstrap interval over a grid of λ. It
 changes sign at the **crossover** `λ* = s_a / s_b`. If λ* lies outside [0, 1]
 the conclusion holds under either rule; if it lies inside, the conclusion
-depends on the assumed λ. λ* is large whenever the background barely changes
+depends on the assumed λ. `placement` decides this from the effects at the two
+ends: opposite signs, both 90% intervals excluding zero, put λ* inside [0, 1];
+the same sign, both excluding zero, puts it outside; anything else leaves it
+undetermined. λ* is large whenever the background barely changes
 with the predictor, so look at `s_b` first: when its interval includes zero
 (`lam_star_bounded` is False) λ* is unbounded and its interval says nothing,
 while the effects at λ = 0 and 1 still do.
@@ -42,7 +45,7 @@ design and check the instrument before reading it against 0 and 1.
 
 ```python
 import numpy as np
-from lambdacurve import lambda_curve, verdict
+from lambdacurve import lambda_curve, placement, verdict
 
 rng = np.random.default_rng(1)
 n = 300
@@ -54,6 +57,7 @@ a = np.exp(0.5 - 0.05 * age + rng.normal(0, 0.5, n))     # alpha falls, but less
 # between subjects: age slope of ln a - lambda ln b, adjusted for sex
 r = lambda_curve(np.log(a), np.log(b), x=age, covariates=sex)
 print(r)               # effects at lambda = 0 and 1, lambda* with CI and HDI
+print(placement(r))    # 'inside': its direction depends on the assumed lambda
 print(verdict(r))      # 'reverses': falls at lambda = 0, rises at lambda = 1
 
 # within subjects: condition 2 minus condition 1, per subject
@@ -104,7 +108,8 @@ pulls an independent rhythm towards 1 (λ* of −0.05 read as 0.17 to 0.35 in
 | `band_power`, `peak_frequency` | total, background `b` (plateau excluded) and periodic `a = total − b − plateau` in a band |
 | `from_specparam` | `ln a` and `ln b` at the peak from specparam's offset, exponent, (knee), CF and PW |
 | `lambda_curve` → `LambdaCurve` | `s_a`, `s_b`, λ*, pairs-bootstrap CI, Bayesian-bootstrap HDI, share of draws with λ* in [0, 1], the curve, `effect(λ)` |
-| `verdict` | holds under both / reverses / depends on lambda / null under both, from the intervals at λ = 0 and 1 |
+| `placement` | λ* inside / outside [0, 1] or undetermined, from the 90% t intervals at λ = 0 and 1: the rule of the paper |
+| `verdict` | holds under both / reverses / depends on lambda / null under both, from the 95% bootstrap intervals at λ = 0 and 1 |
 | `coupling_two_conditions` | log-free λ from two conditions, split-half band powers, subject bootstrap |
 | `coupling_levels` | log-free λ from fluctuations within units (epochs within a participant) |
 | `matched_null`, `spectral_noise` | null distribution of any group statistic, through your own per-participant code, with as many simulated participants as real ones |
@@ -129,7 +134,7 @@ Notes:
     pytest                   # about 15 s
 
 Python ≥ 3.9, numpy, scipy. A MATLAB version of `lambda_curve` and `verdict`
-is `code/lib/oof_lambda_curve.m` in the same repository.
+is `code/lib/oof_lambda_curve.m` in the same repository (without `placement`).
 
 ## Licence
 

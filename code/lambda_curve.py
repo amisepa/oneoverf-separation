@@ -16,8 +16,12 @@ effect_curve()   s_a, s_b, s(lambda) over a grid and lambda*, for a
                  covariates) or a mean paired difference (within subjects),
                  with pairs-bootstrap intervals and the Bayesian-bootstrap
                  highest-density interval of lambda*
+end_intervals()  t-based intervals of the effect at lambda = 0 and lambda = 1
+placement()      where the crossover lies relative to [0, 1], from those
+                 intervals: the rule of the paper
 """
 import numpy as np
+from scipy import stats
 
 from ap_models import ap_band_power, fit_aperiodic
 
@@ -77,6 +81,48 @@ def _coef(Y, X, w=None):
     return np.linalg.solve(X.T @ WX, WX.T @ Y)[1]
 
 
+def end_intervals(la, lb, x=None, covariates=None, level=0.90):
+    """Two-sided t intervals of the effect at lambda = 0 (ln a) and lambda = 1
+    (ln a - ln b): a one-sample interval of the mean change (x None), or the
+    coefficient of x with HC3 standard errors. Rows with non-finite values are
+    dropped. Returns ((lo, hi) at 0, (lo, hi) at 1)."""
+    la, lb = np.asarray(la, float), np.asarray(lb, float)
+    cols = [np.ones_like(la)]
+    if x is not None:
+        cols.append(np.asarray(x, float))
+        if covariates is not None:
+            C = np.asarray(covariates, float)
+            cols += list(C.T if C.ndim == 2 else [C])
+    X = np.column_stack(cols)                                   # (n, k)
+    ok = np.isfinite(la) & np.isfinite(lb) & np.all(np.isfinite(X), 1)
+    X, Y = X[ok], np.column_stack([la[ok], la[ok] - lb[ok]])    # (n, 2)
+    n, k = X.shape
+    if x is None:
+        est, se = Y.mean(0), Y.std(0, ddof=1) / np.sqrt(n)
+    else:
+        Q, R = np.linalg.qr(X)
+        B = np.linalg.solve(R, Q.T @ Y)
+        e = (Y - X @ B) / (1 - np.sum(Q ** 2, 1))[:, None]      # HC3: residual / (1 - leverage)
+        h = np.linalg.solve(R, Q.T)[1]                          # row of the pseudoinverse for x
+        est, se = B[1], np.sqrt(h ** 2 @ e ** 2)
+    c = stats.t.ppf(0.5 + level / 2, n - k)
+    return tuple((float(m - c * s), float(m + c * s)) for m, s in zip(est, se))
+
+
+def placement(ci0, ci1):
+    """Place the crossover relative to [0, 1] from the 90% intervals of the
+    effect at lambda = 0 and at lambda = 1: "inside" if both exclude 0 with
+    opposite signs, "outside" if both exclude 0 with the same sign,
+    "undetermined" otherwise. Each side is a one-sided 5% test of both ends, so
+    either wrong placement has a probability of about 5% at most."""
+    if not np.all(np.isfinite([*ci0, *ci1])):
+        return "not computed"
+    s0, s1 = (1 if lo > 0 else -1 if hi < 0 else 0 for lo, hi in (ci0, ci1))
+    if s0 == 0 or s1 == 0:
+        return "undetermined"
+    return "outside" if s0 == s1 else "inside"
+
+
 def effect_curve(la, lb, x=None, covariates=None, grid=None, nboot=2000, rng=None):
     """Effect on ln a - lambda ln b as a function of lambda.
 
@@ -88,6 +134,8 @@ def effect_curve(la, lb, x=None, covariates=None, grid=None, nboot=2000, rng=Non
     percentile CI and Bayesian-bootstrap HDI, the share of Bayesian draws with
     a crossover inside [0, 1], the draws themselves (lam_star_draws), and the
     curve (grid, estimate, 2.5%, 97.5%).
+    lam0_ci90 and lam1_ci90 are the t intervals of end_intervals, and placement
+    the rule applied to them.
     s_b_ci is the pairs-bootstrap CI of s_b; when it includes 0 the crossover
     is unbounded (lam_star_bounded False) and its intervals mean nothing.
     """
@@ -129,7 +177,8 @@ def effect_curve(la, lb, x=None, covariates=None, grid=None, nboot=2000, rng=Non
                        *np.percentile(boot[:, 0] - g * boot[:, 1], [2.5, 97.5])]
                       for g in grid])
     s_b_ci = tuple(np.percentile(boot[:, 1], [2.5, 97.5]))
-    return dict(n=n, s_a=float(s_a), s_b=float(s_b), s_b_ci=s_b_ci,
+    ci0, ci1 = end_intervals(la, lb, *(() if x is None else (X[:, 1], X[:, 2:])))
+    return dict(lam0_ci90=ci0, lam1_ci90=ci1, placement=placement(ci0, ci1), n=n, s_a=float(s_a), s_b=float(s_b), s_b_ci=s_b_ci,
                 lam_star_bounded=bool(np.sign(s_b_ci[0]) == np.sign(s_b_ci[1])),
                 lam_star=float(s_a / s_b) if s_b != 0 else np.nan,
                 ci=tuple(np.nanpercentile(ls_boot, [2.5, 97.5])),

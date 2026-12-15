@@ -25,6 +25,11 @@ The Dortmund and SRM rows are repeated after artefact cleaning (cleaning =
 "ICA"; the *_iclabel.csv outputs of dortmund_levels.py and srm_lambda.py run
 with --tag _iclabel); every other row has cleaning = "none".
 
+The propofol-remifentanil rows (results/anders_lambda.csv) are group-level
+numbers from S. Zinn, who ran dortmund_levels.py on those recordings; the data
+are not open. sim_lo and sim_hi hold the central 95% of 100 simulated whole
+data sets at a true lambda of 1, which is wider than the bootstrap interval.
+
 Writes results/identification_summary.csv (the rows of Supplementary Table 6).
 
 Usage: python identification_summary.py
@@ -143,8 +148,16 @@ def main():
                             calibration=", ".join(cal), n_patients=r.n_patients))
             if r.subset == "all" and r.covariates == "none":
                 out[-1].update(V.get(("ds003688 iEEG", "rest"), {}))
+    p = os.path.join(RES, "anders_lambda.csv")
+    if os.path.exists(p):
+        for r in pd.read_csv(p).itertuples():
+            out.append(dict(design="within session: segment fluctuations, anaesthesia",
+                            dataset="Anders et al. 2023", spec="frontal, flanks 2-6, 26-32",
+                            cleaning=r.cleaning, n=r.n_episodes, n_patients=r.n_patients,
+                            lam=r.lam, lo=r.lo, hi=r.hi, sim_lo=r.sim_lo, sim_hi=r.sim_hi,
+                            calibration=r.calibration if isinstance(r.calibration, str) else ""))
     cols = ["design", "dataset", "spec", "cleaning", "n", "lam", "lo", "hi", "calibration",
-            "n_patients", "lam_min", "lam_max", "n_roots", "roots"]
+            "n_patients", "lam_min", "lam_max", "n_roots", "roots", "sim_lo", "sim_hi"]
     O = pd.DataFrame(out).reindex(columns=cols)
     O["cleaning"] = O.cleaning.fillna("none")
     O["n_patients"] = O.n_patients.astype("Int64")

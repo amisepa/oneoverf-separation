@@ -15,6 +15,7 @@ it does.
 from dataclasses import dataclass, field
 
 import numpy as np
+from scipy import stats
 
 GRID = np.round(np.arange(0, 1.0001, 0.05), 2)
 VERDICTS = ("holds under both", "reverses", "depends on lambda", "null under both")
@@ -52,6 +53,8 @@ class LambdaCurve:
     hdi             Bayesian-bootstrap highest-density interval of lam_star
     p_cross_in_01   share of Bayesian-bootstrap draws with lam_star in [0, 1]
     s_a_ci, s_b_ci  pairs-bootstrap intervals of s_a and s_b
+    lam0_ci90, lam1_ci90  90% t intervals of the effect at lambda = 0 and 1
+                    (one-sample, or HC3 for a slope); placement() uses them
     grid, curve     lambda values; estimate, lower and upper limit at each
     n, n_dropped    rows used, and rows dropped as non-finite
     design          "between" (regression on x) or "within" (mean difference)
@@ -70,6 +73,8 @@ class LambdaCurve:
     s_b_ci: tuple
     grid: np.ndarray
     curve: np.ndarray
+    lam0_ci90: tuple
+    lam1_ci90: tuple
     boot: np.ndarray = field(repr=False)
     bayes: np.ndarray = field(repr=False)
 
@@ -107,7 +112,9 @@ class LambdaCurve:
                     p_cross_in_01=self.p_cross_in_01,
                     s_b_lo=self.s_b_ci[0], s_b_hi=self.s_b_ci[1],
                     lam0=e0, lam0_lo=lo0, lam0_hi=hi0, lam1=e1, lam1_lo=lo1, lam1_hi=hi1,
-                    verdict=verdict(self))
+                    lam0_lo90=self.lam0_ci90[0], lam0_hi90=self.lam0_ci90[1],
+                    lam1_lo90=self.lam1_ci90[0], lam1_hi90=self.lam1_ci90[1],
+                    placement=placement(self), verdict=verdict(self))
 
     def __str__(self):
         (e0, lo0, hi0), (e1, lo1, hi1) = self.lam0, self.lam1
@@ -122,6 +129,7 @@ class LambdaCurve:
             f"  lambda* {self.lam_star:.3g}, CI [{self.ci[0]:.3g}, {self.ci[1]:.3g}], "
             f"HDI [{self.hdi[0]:.3g}, {self.hdi[1]:.3g}], "
             f"P(lambda* in [0, 1]) {self.p_cross_in_01:.3f}",
+            f"  placement of lambda* relative to [0, 1]: {placement(self)}",
             f"  verdict: {verdict(self)}",
         ]
         if not self.lam_star_bounded:
@@ -198,6 +206,7 @@ def lambda_curve(la, lb, x=None, covariates=None, grid=None, nboot=2000, seed=0,
         ls_bayes = bayes[:, 0] / bayes[:, 1]
     curve = np.array([[s_a - g * s_b, *np.percentile(boot[:, 0] - g * boot[:, 1], [2.5, 97.5])]
                       for g in grid])
+    ci0, ci1 = _end_intervals(Y, X, between)
     return LambdaCurve(
         n=n, n_dropped=n_dropped, design="between" if between else "within",
         s_a=float(s_a), s_b=float(s_b),
@@ -206,7 +215,43 @@ def lambda_curve(la, lb, x=None, covariates=None, grid=None, nboot=2000, seed=0,
         hdi=hdi(ls_bayes),
         p_cross_in_01=float(np.mean((ls_bayes >= 0) & (ls_bayes <= 1))),
         s_a_ci=_pct(boot[:, 0]), s_b_ci=_pct(boot[:, 1]),
-        grid=grid, curve=curve, boot=boot, bayes=bayes)
+        grid=grid, curve=curve, lam0_ci90=ci0, lam1_ci90=ci1, boot=boot, bayes=bayes)
+
+
+def _end_intervals(Y, X, between, level=0.90):
+    """Two-sided t intervals of the effect on ln a and on ln a - ln b, as
+    code/lambda_curve.end_intervals. Y (n, 2) = ln a, ln b; X (n, k)."""
+    Z = np.column_stack([Y[:, 0], Y[:, 0] - Y[:, 1]])
+    n, k = X.shape
+    if not between:
+        est, se = Z.mean(0), Z.std(0, ddof=1) / np.sqrt(n)
+    else:
+        Q, R = np.linalg.qr(X)
+        B = np.linalg.solve(R, Q.T @ Z)
+        e = (Z - X @ B) / (1 - np.sum(Q ** 2, 1))[:, None]      # HC3
+        h = np.linalg.solve(R, Q.T)[1]
+        est, se = B[1], np.sqrt(h ** 2 @ e ** 2)
+    c = stats.t.ppf(0.5 + level / 2, n - k)
+    return tuple((float(m - c * s), float(m + c * s)) for m, s in zip(est, se))
+
+
+def placement(result):
+    """Where the crossover lies relative to [0, 1]: the rule of the paper.
+
+    "inside"        the 90% intervals of the effect at lambda = 0 and at
+                    lambda = 1 both exclude zero, with opposite signs: the
+                    direction depends on the assumed lambda
+    "outside"       both exclude zero, with the same sign: it does not
+    "undetermined"  at least one interval includes zero
+
+    A wrong placement has a probability of about 5% at most. "outside" does
+    not mean that the effect exists: without any effect it still comes out in
+    about 5% of data sets.
+    """
+    (lo0, hi0), (lo1, hi1) = result.lam0_ci90, result.lam1_ci90
+    if not (_significant(lo0, hi0) and _significant(lo1, hi1)):
+        return "undetermined"
+    return "outside" if (lo0 > 0) == (lo1 > 0) else "inside"
 
 
 def _significant(lo, hi):

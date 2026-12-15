@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from lambdacurve import VERDICTS, lambda_curve, verdict
+from lambdacurve import VERDICTS, lambda_curve, placement, verdict
 
 
 def exact_slopes(x, s_a, s_b, sd=0.3, seed=0, covariates=None):
@@ -93,3 +93,13 @@ def test_reproducible_and_argument_checks():
         lambda_curve(da, db, covariates=da)
     with pytest.raises(ValueError):
         lambda_curve(da, db[:-1])
+
+
+@pytest.mark.parametrize("m_a, m_b, expected", [(0.5, 1.0, "inside"), (-0.5, -1.0, "inside"),
+                                                (1.5, 0.5, "outside"), (-0.5, 0.5, "outside"),
+                                                (0.0, 1.0, "undetermined"), (1.0, 1.0, "undetermined")])
+def test_placement(m_a, m_b, expected):
+    n = 40
+    e = np.tile([-0.1, 0.1], n // 2)                  # mean zero: effects are exact
+    r = lambda_curve(m_a + e, m_b + np.roll(e, 1) * 0.5, nboot=50)
+    assert placement(r) == r.to_dict()["placement"] == expected
